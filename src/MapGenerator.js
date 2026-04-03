@@ -193,16 +193,25 @@ export class MapGenerator {
         ctx.drawImage(img, 0, 0);
         const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const data = imgData.data;
-        // Chroma key out green #00FF00 background from generative image
+        // Aggressive Chroma Key to obliterate green bounds and halos
         for (let i = 0; i < data.length; i += 4) {
-          if (data[i+1] > 180 && data[i] < 120 && data[i+2] < 120) {
+          // If green channel dominates red and blue, it's part of the green screen
+          if (data[i+1] > data[i] + 30 && data[i+1] > data[i+2] + 30) {
             data[i+3] = 0; // Alpha to 0
           }
         }
         ctx.putImageData(imgData, 0, 0);
         const tex = new THREE.CanvasTexture(canvas);
         tex.minFilter = THREE.NearestFilter; // keep it crunchy
-        resolve(new THREE.SpriteMaterial({ map: tex, color: 0xffffff, fog: true }));
+        
+        // Enforce alphaTest to prevent transparent quads from clashing with the depth buffer
+        resolve(new THREE.SpriteMaterial({ 
+            map: tex, 
+            color: 0xffffff, 
+            fog: true,
+            transparent: true,
+            alphaTest: 0.5
+        }));
       };
     });
   }

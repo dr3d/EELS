@@ -21,3 +21,7 @@ Originally started as a quiet, atmospheric "poolrooms" generator, it quickly dev
 3. Prepare yourself emotionally.
 
 *Built entirely with Three.js, Vite, and a blatant disregard for player comfort.*
+
+---
+
+**Footnote from the Developer:** The cover image at the top of this repository is considered *false advertising* right at the moment. We are cooperatively working toward achieving that exact """ vision """ in the engine code. Stay tuned.
