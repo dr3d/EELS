@@ -111,9 +111,10 @@ export class MapGenerator {
     this.waterPlane.position.y = 0.5; // knee deep
     this.scene.add(this.waterPlane);
 
-    // Shared Geometries to prevent memory pressure
-    this.sharedFloorGeo = new THREE.PlaneGeometry(this.roomSize, this.roomSize);
-    this.sharedCeilingGeo = new THREE.PlaneGeometry(this.roomSize, this.roomSize);
+    // Shared Geometries to prevent memory pressure.
+    // Using deep BoxGeometries for floors and ceilings ensures that stepped vertical gaps between rooms map perfectly as tiled walls!
+    this.sharedFloorGeo = new THREE.BoxGeometry(this.roomSize, 20, this.roomSize);
+    this.sharedCeilingGeo = new THREE.BoxGeometry(this.roomSize, 20, this.roomSize);
     this.sharedPillarGeo = new THREE.BoxGeometry(2, this.roomSize * 0.8, 2);
     this.sharedWallGeoX = new THREE.BoxGeometry(this.roomSize, this.roomSize * 0.8, 1);
     this.sharedWallGeoZ = new THREE.BoxGeometry(1, this.roomSize * 0.8, this.roomSize);
@@ -245,6 +246,16 @@ export class MapGenerator {
     for (let i = this.activeEels.length - 1; i >= 0; i--) {
         const eel = this.activeEels[i];
         eel.update(time, dt);
+        
+        // Eels adapt and drape across the topography dynamically
+        for (let seg of eel.segments) {
+            const targetY = this.getFloorHeightAt(seg.position.x, seg.position.z) + 0.5;
+            seg.position.y += (targetY - seg.position.y) * 8.0 * dt; 
+        }
+        
+        // Maintain target destination cleanly on the physical plane
+        eel.target.y = this.getFloorHeightAt(eel.target.x, eel.target.z) + 0.5;
+        
         // Despawn eels that get extremely far away
         if (eel.segments[0].position.distanceTo(playerPos) > this.roomSize * (this.renderDistance + 3)) {
             eel.destroy();
@@ -310,6 +321,72 @@ export class MapGenerator {
       return (seed % 1000) / 1000;
   }
 
+  getHeightProfile(cx, cz) {
+      // 2D macro-noise for regions. Increased sine frequency so you don't just walk up an endless hill.
+      // Now it oscillates rapidly into sinkholes and peaks within just a few chunks.
+      const noise1 = Math.sin(cx * 0.4) * Math.cos(cz * 0.4);
+      const noise2 = Math.sin(cx * 0.7 + 43.1) * Math.cos(cz * 0.5 + 12.3);
+      let val = (noise1 + noise2) * 0.5; // roughly -1.0 to 1.0
+
+      // Quantize the wave into moderate shelves (0.75 units each -> approx 2.5 feet per step)
+      // This hits the sweet spot between the massive cliffs and tiny curbs.
+      let floorSteps = Math.round(val * 6) * 0.75;
+      
+      let ceiling = floorSteps + 8;
+
+      const rand = this.getPseudoRandom(cx, cz);
+      
+      // Local variations only applied to ceilings safely
+      if (rand > 0.9) ceiling += 8; // massive vertical halls
+      if (rand < 0.1) ceiling -= 2; // claustrophobic dips
+      
+      return { floor: floorSteps, ceiling: ceiling };
+  }
+
+  getFloorHeightAt(x, z) {
+      const cx = Math.round(x / this.roomSize);
+      const cz = Math.round(z / this.roomSize);
+      
+      let baseHeight = this.getHeightProfile(cx, cz).floor;
+      
+      // Calculate local coordinates within chunk
+      const localX = x - cx * this.roomSize;
+      const localZ = z - cz * this.roomSize;
+      
+      // Mathematically interpolate the exact theoretical Y-plane of our physical ramps
+      // without needing raycasting. Check the ±X boundaries.
+      if (localX > 2.0 && Math.abs(localZ) < 2.0) {
+          const heightX = this.getHeightProfile(cx + 1, cz).floor;
+          if (heightX !== baseHeight && this.getPseudoRandom(cx + 1, cz + 1) > 0.5) {
+              const t = (localX - 2.0) / 6.0;
+              return baseHeight + (heightX - baseHeight) * t + 0.25;
+          }
+      } else if (localX < -2.0 && Math.abs(localZ) < 2.0) {
+          const heightX = this.getHeightProfile(cx - 1, cz).floor;
+          if (heightX !== baseHeight && this.getPseudoRandom(cx, cz + 1) > 0.5) {
+              const t = (-2.0 - localX) / 6.0;
+              return baseHeight + (heightX - baseHeight) * t + 0.25;
+          }
+      }
+      
+      // Check the ±Z boundaries.
+      if (localZ > 2.0 && Math.abs(localX) < 2.0) {
+          const heightZ = this.getHeightProfile(cx, cz + 1).floor;
+          if (heightZ !== baseHeight && this.getPseudoRandom(cx + 2, cz + 2) > 0.5) {
+              const t = (localZ - 2.0) / 6.0;
+              return baseHeight + (heightZ - baseHeight) * t + 0.25;
+          }
+      } else if (localZ < -2.0 && Math.abs(localX) < 2.0) {
+          const heightZ = this.getHeightProfile(cx, cz - 1).floor;
+          if (heightZ !== baseHeight && this.getPseudoRandom(cx + 2, cz + 1) > 0.5) {
+              const t = (-2.0 - localZ) / 6.0;
+              return baseHeight + (heightZ - baseHeight) * t + 0.25;
+          }
+      }
+      
+      return baseHeight;
+  }
+
   generateChunk(cx, cz, key, corruption = 0) {
     // Memory engine updates chunk tally
     const visits = (this.visitedChunks.get(key) || 0) + 1;
@@ -318,24 +395,49 @@ export class MapGenerator {
     const group = new THREE.Group();
     group.position.set(cx * this.roomSize, 0, cz * this.roomSize);
 
-    // Floor (corrupt zones dynamically sink down, creating much deeper water)
+    const profile = this.getHeightProfile(cx, cz);
+    let floorHeight = profile.floor;
+    let ceilingHeight = profile.ceiling;
+    
+    // Floor Box (eliminates vertical gaps between chunks of different heights!)
     const floor = new THREE.Mesh(this.sharedFloorGeo, this.floorMaterial);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -corruption * 3.5; // Water can get extremely deep
+    floor.position.y = floorHeight - 10;
     group.add(floor);
 
-    // Ceiling (corrupt zones brutally crush downward into claustrophobic spaces)
+    // Ceiling Box
     const ceiling = new THREE.Mesh(this.sharedCeilingGeo, this.wallMaterial);
-    ceiling.rotation.x = Math.PI / 2;
-    ceiling.position.y = (this.roomSize * 0.8) - (corruption * 5.0); 
+    ceiling.position.y = ceilingHeight + 10; 
     group.add(ceiling);
 
     const rand = this.getPseudoRandom(cx, cz);
     
+    // Determine Ramp Generation on Positive Boundaries to stitch steps natively
+    const heightX = this.getHeightProfile(cx + 1, cz).floor;
+    const hasXRamp = (heightX !== floorHeight && this.getPseudoRandom(cx + 1, cz + 1) > 0.5);
+    if (hasXRamp) {
+        const deltaY = heightX - floorHeight;
+        const hyp = Math.sqrt(deltaY * deltaY + 36.0);  // 6x span
+        const ramp = new THREE.Mesh(new THREE.BoxGeometry(hyp, 0.5, 4), this.floorMaterial);
+        ramp.position.set(5, (floorHeight + heightX) / 2 + 0.25, 0);
+        ramp.rotation.z = Math.atan2(deltaY, 6);
+        group.add(ramp);
+    }
+    
+    const heightZ = this.getHeightProfile(cx, cz + 1).floor;
+    const hasZRamp = (heightZ !== floorHeight && this.getPseudoRandom(cx + 2, cz + 2) > 0.5);
+    if (hasZRamp) {
+        const deltaY = heightZ - floorHeight;
+        const hyp = Math.sqrt(deltaY * deltaY + 36.0); 
+        const ramp = new THREE.Mesh(new THREE.BoxGeometry(4, 0.5, hyp), this.floorMaterial); 
+        ramp.position.set(0, (floorHeight + heightZ) / 2 + 0.25, 5);
+        ramp.rotation.x = -Math.atan2(deltaY, 6);
+        group.add(ramp);
+    }
+    
     // Stretch/Squish walls dynamically to prevent gaps when floor and ceiling warp
-    const chunkHeight = ceiling.position.y - floor.position.y;
+    const chunkHeight = ceilingHeight - floorHeight;
     const scaleY = chunkHeight / (this.roomSize * 0.8);
-    const midY = floor.position.y + (chunkHeight / 2);
+    const midY = floorHeight + (chunkHeight / 2);
 
     if (rand > 0.5) {
         // pillar in center
@@ -345,13 +447,13 @@ export class MapGenerator {
         group.add(pillar);
     }
     
-    // Occasional wall separating spaces
-    if (rand > 0.8) {
+    // Occasional wall separating spaces (Ensure we don't spawn a blocking wall if there's a ramp natively passing through here!)
+    if (rand > 0.8 && !hasZRamp) {
         const wall = new THREE.Mesh(this.sharedWallGeoX, this.wallMaterial);
         wall.position.set(0, midY, this.roomSize / 2 - 0.5);
         wall.scale.set(1, scaleY, 1);
         group.add(wall);
-    } else if (rand < 0.2) {
+    } else if (rand < 0.2 && !hasXRamp) {
         const wall = new THREE.Mesh(this.sharedWallGeoZ, this.wallMaterial);
         wall.position.set(this.roomSize / 2 - 0.5, midY, 0);
         wall.scale.set(1, scaleY, 1);
@@ -395,7 +497,7 @@ export class MapGenerator {
            const eel = new EntityEel(this.scene, eelX, eelZ, eelColor);
            
            // Eels swim seamlessly locked to the deepest sunken corrupt water depth
-           const depthY = floor.position.y + 0.5; // Slightly above bottom
+           const depthY = floorHeight + 0.5; // Slightly above bottom
            for (let seg of eel.segments) {
                seg.position.y = depthY; 
            }

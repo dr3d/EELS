@@ -8,6 +8,7 @@ let mapGenerator, audioSystem;
 let prevTime = performance.now();
 const velocity = new THREE.Vector3();
 const direction = new THREE.Vector3();
+let playerBaseY = 4.0;
 
 // Movement state
 let moveForward = false;
@@ -45,6 +46,10 @@ function init() {
 
   // Map Generation
   mapGenerator = new MapGenerator(scene);
+  
+  // Immediately snap player height to the exact physical topography of spawn chunk (0,0)
+  playerBaseY = mapGenerator.getFloorHeightAt(camera.position.x, camera.position.z) + 4.0;
+  camera.position.y = playerBaseY;
   
   // Controls
   controls = new PointerLockControls(camera, document.body);
@@ -147,17 +152,41 @@ function animate() {
       controls.moveRight(-velocity.x * delta);
       controls.moveForward(-velocity.z * delta);
 
-      // Camera bob to simulate wading through water
+      // More natural pseudo-physics: snappy climb up, true gravity acceleration down!
+      const targetFloorY = mapGenerator.getFloorHeightAt(camera.position.x, camera.position.z);
+      const idealCameraY = targetFloorY + 4.0;
+      
+      if (idealCameraY > playerBaseY) {
+          // Snappy response to step up over walls (simulates quickly lifting legs onto higher shelf)
+          playerBaseY += (idealCameraY - playerBaseY) * 45.0 * delta; 
+          velocity.y = 0;
+      } else if (idealCameraY < playerBaseY) {
+          // Simulated gravity falling down steps (feels heavy, not floaty)
+          velocity.y -= 50.0 * delta; // Accelerate downward natively
+          playerBaseY += velocity.y * delta;
+          
+          if (playerBaseY <= idealCameraY) {
+              playerBaseY = idealCameraY; // hit the ground
+              velocity.y = 0;
+          }
+      } else {
+          velocity.y = 0;
+      }
+      
+      let headBob = 0;
       const speed = Math.sqrt(velocity.x ** 2 + velocity.z ** 2);
       if (speed > 0.1) {
-          camera.position.y = 4 + Math.sin(time * 0.005) * 0.1;
+          headBob = Math.sin(time * 0.015) * 0.08; // subtle bob
           
           // Randomly trigger splash sound and interactive ripples while moving
-          if (audioSystem && Math.random() < 0.03) {
+          // (Only splash if we are in water, i.e., floor is sufficiently far below water surface 0.5)
+          if (targetFloorY < 0.4 && audioSystem && Math.random() < 0.03) {
               audioSystem.triggerSplash();
               mapGenerator.addRipple(camera.position.x, camera.position.z, time * 0.001);
           }
       }
+      
+      camera.position.y = playerBaseY + headBob;
 
       // Keep player inside bounds (simple collision check could be added here, currently just free walking to test world generation)
   }
