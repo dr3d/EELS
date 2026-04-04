@@ -35,6 +35,10 @@ export class AudioSystem {
 
     this.droneOsc.start();
     this.ringOsc.start();
+
+    // Eel proximity heartbeat state
+    this._eelT = 0;       // 0 = far, 1 = very close
+    this._lastBeat = 0;   // time of last heartbeat (in AudioContext seconds)
   }
 
   triggerDingle() {
@@ -90,6 +94,41 @@ export class AudioSystem {
     noiseSource.start();
   }
 
+  setEelProximity(dist) {
+    if (!this.ctx) return;
+    const maxDist = 25;
+    const minDist = 3;
+    this._eelT = Math.max(0, Math.min(1, (maxDist - dist) / (maxDist - minDist)));
+  }
+
+  _triggerHeartbeat() {
+    if (!this.ctx || this._eelT < 0.05) return;
+    const vol = this._eelT * 0.18;
+    const now = this.ctx.currentTime;
+
+    // First thump (low "lub")
+    const o1 = this.ctx.createOscillator();
+    const g1 = this.ctx.createGain();
+    o1.frequency.value = 55;
+    o1.type = 'sine';
+    g1.gain.setValueAtTime(0, now);
+    g1.gain.linearRampToValueAtTime(vol, now + 0.03);
+    g1.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    o1.connect(g1); g1.connect(this.masterGain);
+    o1.start(now); o1.stop(now + 0.35);
+
+    // Second beat (higher "dub" 120ms later)
+    const o2 = this.ctx.createOscillator();
+    const g2 = this.ctx.createGain();
+    o2.frequency.value = 75;
+    o2.type = 'sine';
+    g2.gain.setValueAtTime(0, now + 0.12);
+    g2.gain.linearRampToValueAtTime(vol * 0.65, now + 0.15);
+    g2.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    o2.connect(g2); g2.connect(this.masterGain);
+    o2.start(now + 0.12); o2.stop(now + 0.42);
+  }
+
   // Create mild distortion to make hum crunchier
   makeDistortionCurve(amount) {
     let k = typeof amount === 'number' ? amount : 50,
@@ -120,7 +159,16 @@ export class AudioSystem {
 
   update(time, corruption = 0) {
     if (!this.ctx) return;
-    
+
+    // Heartbeat — rate interpolates from 1.5s apart (calm) to 0.45s apart (panic) as eels close in
+    if (this._eelT > 0.05) {
+      const beatInterval = 1.5 - this._eelT * 1.05;
+      if (time - this._lastBeat > beatInterval) {
+        this._triggerHeartbeat();
+        this._lastBeat = time;
+      }
+    }
+
     // Slow LFO for drone modulation
     const mod = Math.sin(time * 0.1) * 2;
     

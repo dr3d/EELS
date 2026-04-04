@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { EntityEel } from './EntityEel.js';
+import { config } from './config.js';
 
 export class MapGenerator {
   constructor(scene) {
@@ -32,6 +33,8 @@ export class MapGenerator {
     });
     
     this.activeEels = []; // tracking live eels
+    this.activeAnomalies = []; // tracking live anomaly sprites for gaze detection
+    this.vanishedAnomalyChunks = new Set(); // chunks where the anomaly was gazed away — stays gone
     
     // Base tile material with slightly sickly tone
     this.wallMaterial = new THREE.MeshStandardMaterial({ 
@@ -249,22 +252,28 @@ export class MapGenerator {
         this.waterMat.normalMap.offset.y = time * 0.08;
     }
 
+    // Fade anomalies in from fog — they emerge, never just appear
+    for (const a of this.activeAnomalies) {
+      if (a.sprite.visible && a.sprite.material.opacity < 1) {
+        a.sprite.material.opacity = Math.min(1, a.sprite.material.opacity + dt * 0.25); // ~4s full emerge
+      }
+    }
+
     // Eel simulation physics update
     for (let i = this.activeEels.length - 1; i >= 0; i--) {
-        const eel = this.activeEels[i];
+        const eel  = this.activeEels[i];
         eel.update(time, dt);
-        
-        // Eels adapt and drape across the topography dynamically
-        for (let seg of eel.segments) {
-            const targetY = this.getFloorHeightAt(seg.position.x, seg.position.z) + 0.5;
-            seg.position.y += (targetY - seg.position.y) * 8.0 * dt; 
-        }
-        
-        // Maintain target destination cleanly on the physical plane
+
+        // Snap head Y to floor so eel hugs the terrain
+        const head    = eel.getHeadPosition();
+        const targetY = this.getFloorHeightAt(head.x, head.z) + 0.5;
+        head.y += (targetY - head.y) * 8.0 * dt;
+
+        // Keep nav target on physical plane
         eel.target.y = this.getFloorHeightAt(eel.target.x, eel.target.z) + 0.5;
-        
-        // Despawn eels that get extremely far away
-        if (eel.segments[0].position.distanceTo(playerPos) > this.roomSize * (this.renderDistance + 3)) {
+
+        // Despawn eels that wander very far away
+        if (head.distanceTo(playerPos) > this.roomSize * (this.renderDistance + 3)) {
             eel.destroy();
             this.activeEels.splice(i, 1);
         }
@@ -291,7 +300,10 @@ export class MapGenerator {
           toDelete.push(key);
       }
     }
-    toDelete.forEach(k => this.rooms.delete(k));
+    toDelete.forEach(k => {
+      this.rooms.delete(k);
+      this.activeAnomalies = this.activeAnomalies.filter(a => a.key !== k);
+    });
 
     // Add new chunks near player
     for (let x = -this.renderDistance; x <= this.renderDistance; x++) {
@@ -305,6 +317,50 @@ export class MapGenerator {
         }
       }
     }
+  }
+
+  markAnomalyVanished(key) {
+    this.vanishedAnomalyChunks.add(key);
+  }
+
+  forceSpawnEels(playerX, playerZ) {
+    const cx = Math.round(playerX / this.roomSize);
+    const cz = Math.round(playerZ / this.roomSize);
+    const floorHeight = this.getHeightProfile(cx, cz).floor;
+    const hue   = Math.random() * 0.1 + 0.5;
+    const sizes = [1.0, 1.0, 0.42]; // two adults, one baby
+    for (let e = 0; e < sizes.length; e++) {
+      const angle = (e / sizes.length) * Math.PI * 2 + Math.random() * 0.5;
+      const dist  = 8 + Math.random() * 6;
+      const eelX  = playerX + Math.cos(angle) * dist;
+      const eelZ  = playerZ + Math.sin(angle) * dist;
+      const col   = new THREE.Color().setHSL(hue, 1.0, sizes[e] < 0.6 ? 0.18 : 0.12);
+      const eel   = new EntityEel(this.scene, eelX, eelZ, col, sizes[e]);
+      const depthY = floorHeight + 0.5;
+      eel.getHeadPosition().y = depthY;
+      eel.target.y = depthY;
+      this.activeEels.push(eel);
+    }
+  }
+
+  broadcastSplash(x, z) {
+    for (const eel of this.activeEels) {
+      const head = eel.getHeadPosition();
+      const dx = head.x - x;
+      const dz = head.z - z;
+      if (dx * dx + dz * dz < 900) { // 30-unit awareness radius
+        eel.setHuntTarget(x, z);
+      }
+    }
+  }
+
+  getNearestEelDistance(playerPos) {
+    let minDist = Infinity;
+    for (const eel of this.activeEels) {
+      const d = eel.getHeadPosition().distanceTo(playerPos);
+      if (d < minDist) minDist = d;
+    }
+    return minDist;
   }
 
   addRipple(x, z, time) {
@@ -470,14 +526,17 @@ export class MapGenerator {
     // Lights removed from chunks to prevent shader recompilation stutters. 
     // They will be replaced with a player-attached aura in main.js.
 
-    // Calculate rare hallucination anomaly based on memory
-    const anomalyRand = this.getAnomalyRandom(cx, cz, visits);
-    
-    // 10% chance of spawning a random anomaly
-    if (anomalyRand > 0.90 && this.anomalyMaterials.length > 0) {
-        // Pick a random material deterministically for this chunk
+    // Anomaly spawn: deterministic per chunk, rate driven by config, permanently remembered
+    const anomalyRand = this.getPseudoRandom(cx * 3, cz * 7);
+    const hasAnomaly = anomalyRand > (1 - config.anomalyRate) && !this.vanishedAnomalyChunks.has(key);
+
+    if (hasAnomaly && this.anomalyMaterials.length > 0) {
         const matIndex = Math.floor(this.getPseudoRandom(cx + 1, cz - 1) * this.anomalyMaterials.length);
-        const spriteMat = this.anomalyMaterials[matIndex];
+
+        // Clone the material so this sprite fades independently (shared materials can't have per-sprite opacity)
+        const spriteMat = this.anomalyMaterials[matIndex].clone();
+        spriteMat.opacity = 0;       // starts invisible — emerges from the fog
+        spriteMat.alphaTest = 0.05;  // lenient threshold so the fade actually works
 
         const anomaly = new THREE.Sprite(spriteMat);
         
@@ -505,6 +564,7 @@ export class MapGenerator {
         
         anomaly.position.set(posX, floorHeight + heightOffset, posZ);
         group.add(anomaly);
+        this.activeAnomalies.push({ sprite: anomaly, key, gazeTime: 0 });
     }
 
     // Attach pooled light strategically to randomly light up rooms without breaking rendering
@@ -515,22 +575,25 @@ export class MapGenerator {
         group.userData.light = light; // Store ref to return to pool
     }
 
-    // Spawn dimensional eels organically in deep corrupt zones!
-    if (corruption > 0.8 && rand < 0.15 && this.activeEels.length < 6) {
-        const numEels = 3; // Guaranteed pod of 3 serpentine eels
-        const eelColor = new THREE.Color().setHSL(Math.random() * 0.1 + 0.5, 1.0, 0.1); 
-        for (let e = 0; e < numEels; e++) {
-           const eelX = cx * this.roomSize + (Math.random() - 0.5) * 5;
-           const eelZ = cz * this.roomSize + (Math.random() - 0.5) * 5;
-           const eel = new EntityEel(this.scene, eelX, eelZ, eelColor);
-           
-           // Eels swim seamlessly locked to the deepest sunken corrupt water depth
-           const depthY = floorHeight + 0.5; // Slightly above bottom
-           for (let seg of eel.segments) {
-               seg.position.y = depthY; 
-           }
+    // Spawn dimensional eels organically in corrupt zones
+    if (corruption > config.eelThreshold && rand < config.eelChance && this.activeEels.length < config.eelMax) {
+        // Pod: 1-2 adults + 1-2 babies. Shared hue, babies slightly lighter shade.
+        const hue      = Math.random() * 0.1 + 0.5;
+        const adultCol = new THREE.Color().setHSL(hue, 1.0, 0.12);
+        const babyCol  = new THREE.Color().setHSL(hue, 0.9, 0.18);
+        // [sizeScale, color] pairs — two adults, one baby
+        const pod = [
+            [1.0,  adultCol],
+            [1.0,  adultCol],
+            [0.42, babyCol],
+        ];
+        for (const [scale, color] of pod) {
+           const eelX   = cx * this.roomSize + (Math.random() - 0.5) * 5;
+           const eelZ   = cz * this.roomSize + (Math.random() - 0.5) * 5;
+           const eel    = new EntityEel(this.scene, eelX, eelZ, color, scale);
+           const depthY = floorHeight + 0.5;
+           eel.getHeadPosition().y = depthY;
            eel.target.y = depthY;
-           
            this.activeEels.push(eel);
         }
     }
