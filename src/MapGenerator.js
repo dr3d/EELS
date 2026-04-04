@@ -21,8 +21,15 @@ export class MapGenerator {
         this.lightPool.push(l);
     }
 
-    this.loadChromaSprite('/assets/banana.png').then(mat => this.bananaMaterial = mat);
-    this.loadChromaSprite('/assets/chair.png').then(mat => this.chairMaterial = mat);
+    this.anomalyMaterials = [];
+    const anomalyNames = [
+        'banana', 'chair', 'toaster', 'trash_can', 'old_tv', 
+        'rubber_duck', 'shopping_cart', 'mannequin', 'gramophone'
+    ];
+    
+    anomalyNames.forEach(name => {
+        this.loadChromaSprite(`/assets/${name}.png`).then(mat => this.anomalyMaterials.push(mat));
+    });
     
     this.activeEels = []; // tracking live eels
     
@@ -466,17 +473,38 @@ export class MapGenerator {
     // Calculate rare hallucination anomaly based on memory
     const anomalyRand = this.getAnomalyRandom(cx, cz, visits);
     
-    // 5% chance of chair, 5% of banana. Sometimes they vanish if you look back.
-    if (anomalyRand > 0.95 && this.chairMaterial) {
-        const chair = new THREE.Sprite(this.chairMaterial);
-        chair.scale.set(4, 4, 1);
-        chair.position.set(2, 2.5, 2);
-        group.add(chair);
-    } else if (anomalyRand < 0.05 && this.bananaMaterial) {
-        const banana = new THREE.Sprite(this.bananaMaterial);
-        banana.scale.set(1.5, 1.5, 1);
-        banana.position.set(0, 1 + anomalyRand * 20, 0); // Might be floating!
-        group.add(banana);
+    // 10% chance of spawning a random anomaly
+    if (anomalyRand > 0.90 && this.anomalyMaterials.length > 0) {
+        // Pick a random material deterministically for this chunk
+        const matIndex = Math.floor(this.getPseudoRandom(cx + 1, cz - 1) * this.anomalyMaterials.length);
+        const spriteMat = this.anomalyMaterials[matIndex];
+
+        const anomaly = new THREE.Sprite(spriteMat);
+        
+        // Let's create some deterministic logic for size/placement using the seed
+        const sizeSeed = this.getPseudoRandom(cx * 2, cz * 3);
+        const floatSeed = this.getPseudoRandom(cx * 5, cz * 7);
+        
+        // vary scale based on seed: usually 2 to 5
+        const scale = 2.0 + sizeSeed * 3.0;
+        anomaly.scale.set(scale, scale, 1);
+
+        // Disperse vertically: 30% on floor, 20% on ceiling, 50% floating randomly anywhere in the room's height
+        let heightOffset = scale / 2.0; // Sitting on floor baseline
+        if (floatSeed > 0.8) {
+            // Snapped to ceiling
+            heightOffset = chunkHeight - (scale / 2.0);
+        } else if (floatSeed > 0.3) {
+            // Floating wildly anywhere in between
+            const floatRange = Math.max(0, chunkHeight - scale);
+            heightOffset = scale / 2.0 + ((floatSeed - 0.3) / 0.5) * floatRange;
+        }
+
+        const posX = (this.getPseudoRandom(cx, cz) - 0.5) * (this.roomSize - 3);
+        const posZ = (this.getPseudoRandom(cx+3, cz+3) - 0.5) * (this.roomSize - 3);
+        
+        anomaly.position.set(posX, floorHeight + heightOffset, posZ);
+        group.add(anomaly);
     }
 
     // Attach pooled light strategically to randomly light up rooms without breaking rendering

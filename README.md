@@ -12,7 +12,7 @@ Originally started as a quiet, atmospheric "poolrooms" generator, it quickly dev
 - **Geographic Corruption**: The map remembers everywhere you've been. If you walk into a specific coordinate and the ceiling brutally crushes down on you while the floor sinks into an abyss of sludgy green liquid... *that's just how that neighborhood is built.* It will still be there when you return.
 - **Dynamic Audio Dread**: The deeper you wade into corrupted zones, the angrier the sub-bass drone gets. You can literally navigate this entire world using only the agonizing sound of impending doom. 
 - **The Eels**: We don't talk about them much, but if you venture into the deepest, darkest pits of the map, there's a good chance you'll meet the *Dimensional Eels*. They are purely procedural trails of geometric shards that phase in and out of the 4th dimension as they slither beneath the surface. They stay in their lane (the deep end). Just... stay out of the deep end.
-- **Micro-hallucinations**: Did you just see a giant floating, green-screened Banana Sprite rendering into the void? Yeah, probably. Will it be there when you turn back around? Good luck finding out.
+- **Micro-hallucinations**: Did you just see a giant photorealistic, shadowless gramophone or a headless mannequin dynamically hovering in the corner of your eye? Yeah, probably. The engine boasts a robust catalog of entirely absurd high-fidelity anomalies that randomly float through or forcefully snap themselves to the environment geometry. Will they still be there when you turn back around? Good luck finding out.
 
 ## Installation
 
